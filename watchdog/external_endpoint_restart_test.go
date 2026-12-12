@@ -16,6 +16,17 @@ import (
 )
 
 func TestPersistedOverdueHeartbeatAfterRestart(t *testing.T) {
+	testPersistedHeartbeatDeadline(t, time.Hour, 2*time.Hour, 2*time.Second)
+}
+
+func TestPersistedHeartbeatRetainsRemainingDeadlineAfterRestart(t *testing.T) {
+	// The full interval is much longer than the remaining deadline. The old
+	// implementation waits a fresh interval after every restart.
+	testPersistedHeartbeatDeadline(t, 10*time.Second, 9*time.Second, 4*time.Second)
+}
+
+func testPersistedHeartbeatDeadline(t *testing.T, interval, receiptAge, wait time.Duration) {
+	t.Helper()
 	sc := &storage.Config{Type: storage.TypeSQLite, Path: filepath.Join(t.TempDir(), "proof.db")}
 	if err := sc.ValidateAndSetDefaults(); err != nil {
 		t.Fatal(err)
@@ -23,8 +34,9 @@ func TestPersistedOverdueHeartbeatAfterRestart(t *testing.T) {
 	if err := store.Initialize(sc); err != nil {
 		t.Fatal(err)
 	}
-	e := &endpoint.ExternalEndpoint{Name: "synthetic", Group: "test", Heartbeat: heartbeat.Config{Interval: time.Hour}}
-	if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: time.Now().Add(-2 * time.Hour)}); err != nil {
+	e := &endpoint.ExternalEndpoint{Name: "synthetic", Group: "test", Heartbeat: heartbeat.Config{Interval: interval}}
+	receiptAt := time.Now().Add(-receiptAge)
+	if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: receiptAt}); err != nil {
 		t.Fatal(err)
 	}
 	store.Get().Close()
@@ -41,10 +53,13 @@ func TestPersistedOverdueHeartbeatAfterRestart(t *testing.T) {
 		monitorExternalEndpointHeartbeat(e, &config.Config{Maintenance: maintenance.GetDefaultConfig()}, nil, ctx)
 	}()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		st, err := store.Get().GetEndpointStatusByKey(e.Key(), paging.NewEndpointStatusParams().WithResults(1, 1))
 		if err == nil && st != nil && len(st.Results) == 1 && !st.Results[0].Success {
+			if st.Results[0].Timestamp.Before(receiptAt.Add(interval)) {
+				t.Fatal("heartbeat failed before its persisted deadline")
+			}
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
