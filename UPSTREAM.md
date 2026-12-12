@@ -27,6 +27,20 @@
       "issue": "https://github.com/TwiN/gatus/issues/1237",
       "pr": "https://github.com/TwiN/gatus/pull/1718",
       "pr_state": "open"
+    },
+    {
+      "id": "GATUS-D01",
+      "kind": "distribution",
+      "scope": "Temporary fork-only versioned GHCR amd64/arm64 release workflow and removal of upstream mutable alias and Docker Hub publication workflows; retain native test gate.",
+      "local_commits": [
+        "f50b26da1033015e7a2d091e39b642ca9c1778ab"
+      ],
+      "checked_on": "2026-12-12",
+      "temporary": true,
+      "depends_on": [
+        "GATUS-P01"
+      ],
+      "exit_when": "Adopt official immutable artifact after upstream heartbeat correction and persisted-state restart/deployment acceptance; retire downstream distribution."
     }
   ]
 }
