@@ -26,21 +26,29 @@ func monitorExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config
 			initialDelay = remaining
 		}
 	}
-	if initialDelay == 0 {
-		// Already overdue — check immediately, then fall into the regular ticker cadence.
-		executeExternalEndpointHeartbeat(ee, cfg, extraLabels)
-		initialDelay = ee.Heartbeat.Interval
-	}
+	// Only the first wait uses the persisted deadline. Start the regular
+	// ticker before executing the first check, so slow evaluation or alert
+	// delivery does not stretch every subsequent interval.
 	timer := time.NewTimer(initialDelay)
 	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	ticker := time.NewTicker(ee.Heartbeat.Interval)
+	defer ticker.Stop()
+	executeExternalEndpointHeartbeat(ee, cfg, extraLabels)
 	for {
 		select {
 		case <-ctx.Done():
 			logr.Warnf("[watchdog.monitorExternalEndpointHeartbeat] Canceling current execution of group=%s; endpoint=%s; key=%s", ee.Group, ee.Name, ee.Key())
 			return
-		case <-timer.C:
+		case <-ticker.C:
 			executeExternalEndpointHeartbeat(ee, cfg, extraLabels)
-			timer.Reset(ee.Heartbeat.Interval)
 		}
 	}
 }
