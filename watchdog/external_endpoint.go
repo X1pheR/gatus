@@ -8,12 +8,40 @@ import (
 	"github.com/TwiN/gatus/v5/config/endpoint"
 	"github.com/TwiN/gatus/v5/metrics"
 	"github.com/TwiN/gatus/v5/storage/store"
+	"github.com/TwiN/gatus/v5/storage/store/common/paging"
 	"github.com/TwiN/logr"
 )
 
 func monitorExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config.Config, extraLabels []string, ctx context.Context) {
+	// Calculate how long until the heartbeat deadline based on the last push stored in the DB.
+	// This ensures that a restart doesn't reset the clock — if a push was already overdue, we
+	// fire immediately rather than waiting a full interval from now.
+	initialDelay := ee.Heartbeat.Interval
+	if status, err := store.Get().GetEndpointStatusByKey(ee.Key(), paging.NewEndpointStatusParams().WithResults(1, 1)); err == nil && len(status.Results) > 0 {
+		lastSeen := status.Results[len(status.Results)-1].Timestamp
+		remaining := time.Until(lastSeen.Add(ee.Heartbeat.Interval))
+		if remaining <= 0 {
+			initialDelay = 0
+		} else {
+			initialDelay = remaining
+		}
+	}
+	// Only the first wait uses the persisted deadline. Start the regular
+	// ticker before executing the first check, so slow evaluation or alert
+	// delivery does not stretch every subsequent interval.
+	timer := time.NewTimer(initialDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	ticker := time.NewTicker(ee.Heartbeat.Interval)
 	defer ticker.Stop()
+	executeExternalEndpointHeartbeat(ee, cfg, extraLabels)
 	for {
 		select {
 		case <-ctx.Done():

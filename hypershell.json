@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "Gatus",
+  "category": "Operations",
+  "kind": "application",
+  "upstream": {
+    "repository": "TwiN/gatus",
+    "reason": "Temporary backport of the persisted heartbeat deadline fix while no equivalent upstream release is available."
+  }
+}
