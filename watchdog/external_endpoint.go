@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/TwiN/gatus/v5/config/endpoint"
 	"github.com/TwiN/gatus/v5/metrics"
 	"github.com/TwiN/gatus/v5/storage/store"
+	"github.com/TwiN/gatus/v5/storage/store/common"
 	"github.com/TwiN/gatus/v5/storage/store/common/paging"
 	"github.com/TwiN/logr"
 )
@@ -30,6 +32,9 @@ func isWatchdogHeartbeatMiss(result *endpoint.Result) bool {
 
 func latestHeartbeatResult(key string) (*endpoint.Result, error) {
 	status, err := store.Get().GetEndpointStatusByKey(key, paging.NewEndpointStatusParams().WithResults(1, 1))
+	if errors.Is(err, common.ErrEndpointNotFound) {
+		return nil, nil
+	}
 	if err != nil || status == nil || len(status.Results) == 0 {
 		return nil, err
 	}

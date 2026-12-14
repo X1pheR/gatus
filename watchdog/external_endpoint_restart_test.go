@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+func TestHeartbeatWithoutProducerHistoryRecordsFirstMiss(t *testing.T) {
+	testPersistedHeartbeatDeadline(t, 100*time.Millisecond, 0, 2*time.Second)
+}
+
 func TestPersistedWatchdogMissDoesNotPostponeProducerDeadline(t *testing.T) {
 	testPersistedHeartbeatDeadline(t, time.Hour, 3*time.Hour, 2*time.Second)
 }
@@ -41,8 +45,10 @@ func testPersistedHeartbeatDeadline(t *testing.T, interval, receiptAge, wait tim
 	}
 	e := &endpoint.ExternalEndpoint{Name: "synthetic", Group: "test", Heartbeat: heartbeat.Config{Interval: interval}}
 	receiptAt := time.Now().Add(-receiptAge)
-	if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: receiptAt}); err != nil {
-		t.Fatal(err)
+	if receiptAge != 0 {
+		if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: receiptAt}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var missedAt time.Time
 	if receiptAge == 3*time.Hour {
