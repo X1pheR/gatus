@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/TwiN/gatus/v5/config"
@@ -12,18 +13,39 @@ import (
 	"github.com/TwiN/logr"
 )
 
+const missedHeartbeatPrefix = "heartbeat: no update received within "
+
+// A watchdog miss means the producer had already exceeded its interval.
+func isWatchdogHeartbeatMiss(result *endpoint.Result) bool {
+	if result.Success || len(result.Errors) != 1 {
+		return false
+	}
+	duration, ok := strings.CutPrefix(result.Errors[0], missedHeartbeatPrefix)
+	if !ok {
+		return false
+	}
+	_, err := time.ParseDuration(duration)
+	return err == nil
+}
+
+func latestHeartbeatResult(key string) (*endpoint.Result, error) {
+	status, err := store.Get().GetEndpointStatusByKey(key, paging.NewEndpointStatusParams().WithResults(1, 1))
+	if err != nil || status == nil || len(status.Results) == 0 {
+		return nil, err
+	}
+	return status.Results[len(status.Results)-1], nil
+}
+
 func monitorExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config.Config, extraLabels []string, ctx context.Context) {
 	// Calculate how long until the heartbeat deadline based on the last push stored in the DB.
 	// This ensures that a restart doesn't reset the clock — if a push was already overdue, we
 	// fire immediately rather than waiting a full interval from now.
 	initialDelay := ee.Heartbeat.Interval
-	if status, err := store.Get().GetEndpointStatusByKey(ee.Key(), paging.NewEndpointStatusParams().WithResults(1, 1)); err == nil && len(status.Results) > 0 {
-		lastSeen := status.Results[len(status.Results)-1].Timestamp
-		remaining := time.Until(lastSeen.Add(ee.Heartbeat.Interval))
-		if remaining <= 0 {
+	if last, err := latestHeartbeatResult(ee.Key()); err == nil && last != nil {
+		if isWatchdogHeartbeatMiss(last) {
 			initialDelay = 0
 		} else {
-			initialDelay = remaining
+			initialDelay = max(0, time.Until(last.Timestamp.Add(ee.Heartbeat.Interval)))
 		}
 	}
 	// Only the first wait uses the persisted deadline. Start the regular
@@ -68,24 +90,24 @@ func executeExternalEndpointHeartbeat(ee *endpoint.ExternalEndpoint, cfg *config
 	}
 	logr.Debugf("[watchdog.monitorExternalEndpointHeartbeat] Checking heartbeat for group=%s; endpoint=%s; key=%s", ee.Group, ee.Name, ee.Key())
 	convertedEndpoint := ee.ToEndpoint()
-	hasReceivedResultWithinHeartbeatInterval, err := store.Get().HasEndpointStatusNewerThan(ee.Key(), time.Now().Add(-ee.Heartbeat.Interval))
+	last, err := latestHeartbeatResult(ee.Key())
 	if err != nil {
 		logr.Errorf("[watchdog.monitorExternalEndpointHeartbeat] Failed to check if endpoint has received a result within the heartbeat interval: %s", err.Error())
 		return
 	}
-	if hasReceivedResultWithinHeartbeatInterval {
+	if last != nil && !isWatchdogHeartbeatMiss(last) && last.Timestamp.After(time.Now().Add(-ee.Heartbeat.Interval)) {
 		// If we received a result within the heartbeat interval, we don't want to create a successful result, so we
 		// skip the rest. We don't have to worry about alerting or metrics, because if the previous heartbeat failed
 		// while this one succeeds, it implies that there was a new result pushed, and that result being pushed
 		// should've resolved the alert.
-		logr.Infof("[watchdog.monitorExternalEndpointHeartbeat] Checked heartbeat for group=%s; endpoint=%s; key=%s; success=%v; errors=%d", ee.Group, ee.Name, ee.Key(), hasReceivedResultWithinHeartbeatInterval, 0)
+		logr.Infof("[watchdog.monitorExternalEndpointHeartbeat] Checked heartbeat for group=%s; endpoint=%s; key=%s; success=%v; errors=%d", ee.Group, ee.Name, ee.Key(), true, 0)
 		return
 	}
 	// All code after this point assumes the heartbeat failed
 	result := &endpoint.Result{
 		Timestamp: time.Now(),
 		Success:   false,
-		Errors:    []string{"heartbeat: no update received within " + ee.Heartbeat.Interval.String()},
+		Errors:    []string{missedHeartbeatPrefix + ee.Heartbeat.Interval.String()},
 	}
 	if cfg.Metrics {
 		metrics.PublishMetricsForEndpoint(convertedEndpoint, result, extraLabels)
