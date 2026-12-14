@@ -15,6 +15,14 @@ import (
 	"time"
 )
 
+func TestHeartbeatWithoutProducerHistoryRecordsFirstMiss(t *testing.T) {
+	testPersistedHeartbeatDeadline(t, 100*time.Millisecond, 0, 2*time.Second)
+}
+
+func TestPersistedWatchdogMissDoesNotPostponeProducerDeadline(t *testing.T) {
+	testPersistedHeartbeatDeadline(t, time.Hour, 3*time.Hour, 2*time.Second)
+}
+
 func TestPersistedOverdueHeartbeatAfterRestart(t *testing.T) {
 	testPersistedHeartbeatDeadline(t, time.Hour, 2*time.Hour, 2*time.Second)
 }
@@ -27,6 +35,7 @@ func TestPersistedHeartbeatRetainsRemainingDeadlineAfterRestart(t *testing.T) {
 
 func testPersistedHeartbeatDeadline(t *testing.T, interval, receiptAge, wait time.Duration) {
 	t.Helper()
+	ctx = context.Background()
 	sc := &storage.Config{Type: storage.TypeSQLite, Path: filepath.Join(t.TempDir(), "proof.db")}
 	if err := sc.ValidateAndSetDefaults(); err != nil {
 		t.Fatal(err)
@@ -36,8 +45,20 @@ func testPersistedHeartbeatDeadline(t *testing.T, interval, receiptAge, wait tim
 	}
 	e := &endpoint.ExternalEndpoint{Name: "synthetic", Group: "test", Heartbeat: heartbeat.Config{Interval: interval}}
 	receiptAt := time.Now().Add(-receiptAge)
-	if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: receiptAt}); err != nil {
-		t.Fatal(err)
+	if receiptAge != 0 {
+		if err := store.Get().InsertEndpointResult(e.ToEndpoint(), &endpoint.Result{Success: true, Timestamp: receiptAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var missedAt time.Time
+	if receiptAge == 3*time.Hour {
+		monitoringSemaphore = semaphore.NewWeighted(1)
+		executeExternalEndpointHeartbeat(e, &config.Config{Maintenance: maintenance.GetDefaultConfig()}, nil)
+		st, err := store.Get().GetEndpointStatusByKey(e.Key(), paging.NewEndpointStatusParams().WithResults(1, 1))
+		if err != nil || st == nil || len(st.Results) != 1 || st.Results[0].Success {
+			t.Fatalf("watchdog did not generate missed result: %v", err)
+		}
+		missedAt = st.Results[0].Timestamp
 	}
 	store.Get().Close()
 	if err := store.Initialize(sc); err != nil {
@@ -57,6 +78,10 @@ func testPersistedHeartbeatDeadline(t *testing.T, interval, receiptAge, wait tim
 	for time.Now().Before(deadline) {
 		st, err := store.Get().GetEndpointStatusByKey(e.Key(), paging.NewEndpointStatusParams().WithResults(1, 1))
 		if err == nil && st != nil && len(st.Results) == 1 && !st.Results[0].Success {
+			if !missedAt.IsZero() && !st.Results[0].Timestamp.After(missedAt) {
+				time.Sleep(25 * time.Millisecond)
+				continue
+			}
 			if st.Results[0].Timestamp.Before(receiptAt.Add(interval)) {
 				t.Fatal("heartbeat failed before its persisted deadline")
 			}
